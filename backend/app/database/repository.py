@@ -3,12 +3,14 @@ import datetime
 import os
 from typing import List, Optional
 
-DB_PATH = "data/scanner.db"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DB_PATH = os.path.join(DATA_DIR, "scanner.db")
 
 def init_db():
     """Creates the necessary tables if they don't exist."""
-    if not os.path.exists("data"):
-        os.makedirs("data")
+    if not os.path.exists(DATA_DIR):
+        os.makedirs(DATA_DIR)
         
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
@@ -114,6 +116,47 @@ def deactivate_symbol(symbol: str) -> bool:
     except Exception as e:
         print(f"DB Error deactivating symbol: {e}")
         return False
+
+def delete_symbol_with_history(symbol: str) -> bool:
+    """Permanently deletes a stock from the watchlist AND its 5-year historical highs."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM watchlist WHERE symbol=?", (symbol,))
+        cursor.execute("DELETE FROM historical_highs WHERE symbol=?", (symbol,))
+        conn.commit()
+        conn.close()
+        return True
+    except Exception as e:
+        print(f"DB Error deleting symbol with history: {e}")
+        return False
+
+def get_all_stocks_detailed() -> List[dict]:
+    """Retrieves all tracked stocks with their 5-year highs and active status."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT w.symbol, w.is_active, w.previous_ltp, h.highest_price, h.last_calculated_date
+            FROM watchlist w
+            LEFT JOIN historical_highs h ON w.symbol = h.symbol
+            ORDER BY w.symbol ASC
+        """)
+        rows = cursor.fetchall()
+        conn.close()
+        return [
+            {
+                "symbol": r[0],
+                "is_active": bool(r[1]),
+                "previous_ltp": r[2] or 0.0,
+                "five_year_high": r[3] or 0.0,
+                "last_calculated_date": r[4] or ""
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        print(f"DB Error getting detailed stocks: {e}")
+        return []
 
 def get_watchlist() -> List[str]:
     conn = sqlite3.connect(DB_PATH)

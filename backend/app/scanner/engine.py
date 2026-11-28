@@ -5,7 +5,7 @@ from app.fyers.quotes import get_quotes
 from app.alerts.telegram import send_telegram_alert
 from app.database import repository
 
-def run_scan():
+def run_scan() -> dict:
     """
     Core scanner logic to be executed on a schedule.
     Fetches the daily high and compares to the 5-year high.
@@ -16,16 +16,20 @@ def run_scan():
     symbols = list(watchlist_data.keys())
     
     if not symbols:
-        print(f"[{datetime.datetime.now()}] Watchlist is empty. Add stocks via POST /watchlist.")
-        return
+        msg = f"Watchlist is empty. Add stocks via Watchlist page."
+        print(f"[{datetime.datetime.now()}] {msg}")
+        return {"status": "empty", "message": msg, "scanned": 0, "breakouts": []}
 
     print(f"[{datetime.datetime.now()}] Running scheduled scan for {len(symbols)} symbols...")
     
     try:
         fyers = get_fyers_model_dynamic()
     except Exception as e:
-        print(f"Scanner aborted: {e}")
-        return
+        err_msg = f"Scanner aborted: {e}"
+        print(err_msg)
+        return {"status": "auth_error", "message": str(e), "scanned": 0, "breakouts": []}
+
+    breakouts_found = []
 
     # 1. Fetch today's quotes in chunks of 50
     chunk_size = 50
@@ -59,13 +63,24 @@ def run_scan():
                     f"📊 <b>5-Year High:</b> {five_year_high}\n"
                     f"🕒 <b>Time:</b> {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
                 )
-                send_telegram_alert(msg)
+                try:
+                    send_telegram_alert(msg)
+                except Exception as err:
+                    print(f"Error sending Telegram alert for {symbol}: {err}")
                 repository.log_alert(symbol, last_price)
+                breakouts_found.append({"symbol": symbol, "price": last_price, "high": five_year_high})
                 
                 # Update previous LTP in database so we don't alert again unless it goes even higher
                 repository.update_previous_ltp(symbol, last_price)
             elif last_price > five_year_high:
                 print(f"{symbol} above 5Y high, but LTP ({last_price}) didn't beat previous scan ({previous_ltp}). No alert.")
+
+    return {
+        "status": "success", 
+        "message": f"Scanned {len(symbols)} symbols. Found {len(breakouts_found)} breakouts.",
+        "scanned": len(symbols),
+        "breakouts": breakouts_found
+    }
 
 def run_master_job():
     """
