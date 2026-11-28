@@ -18,8 +18,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
-  ExternalLink
+  ExternalLink,
+  FileSpreadsheet,
+  UploadCloud,
+  Check
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import './index.css';
 
 interface DatabaseStock {
@@ -77,8 +81,15 @@ export default function App() {
 
   // Modals & Action States
   const [showAddModal, setShowAddModal] = useState(false);
+  const [addModalTab, setAddModalTab] = useState<'single' | 'excel'>('single');
   const [newSymbolInput, setNewSymbolInput] = useState('');
   const [isSubmittingAdd, setIsSubmittingAdd] = useState(false);
+
+  // Excel / CSV Bulk Import States
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [extractedSymbols, setExtractedSymbols] = useState<string[]>([]);
+  const [isParsingExcel, setIsParsingExcel] = useState(false);
+  const [isSubmittingBulk, setIsSubmittingBulk] = useState(false);
 
   const [stockToDelete, setStockToDelete] = useState<DatabaseStock | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -275,6 +286,129 @@ export default function App() {
       showToast('❌ Scanner Engine Offline: Please start your scanner service.', 'error');
     } finally {
       setIsSubmittingAdd(false);
+    }
+  };
+
+  // Real Action: Handle Excel / CSV File Selection & Extraction
+  const handleExcelFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadedFile(file);
+    setIsParsingExcel(true);
+    setExtractedSymbols([]);
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const data = evt.target?.result;
+        const workbook = XLSX.read(data, { type: 'array' });
+        
+        // Read first sheet
+        const sheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[sheetName];
+        
+        // Parse rows as 2D array
+        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+        if (!rows || rows.length === 0) {
+          showToast('⚠️ The selected Excel/CSV file is empty.', 'warning');
+          setIsParsingExcel(false);
+          return;
+        }
+
+        // Common header exclusions
+        const headerWords = new Set([
+          'SYMBOL', 'SERIES', 'ISIN', 'DATE', 'PRICE', 'LTP', 'HIGH', 'LOW', 
+          'CLOSE', 'OPEN', 'VOLUME', 'QTY', 'QUANTITY', 'BUY', 'SELL', 'CHANGE', 
+          'PERCENT', 'TURNOVER', 'MARKET', 'CAP', 'INDEX', 'NSE', 'BSE', 'NAME', 
+          'SECURITY', 'STATUS', 'TRADE', 'VALUE', 'TICKER', 'SCRIP', 'COMPANY'
+        ]);
+
+        // Find potential column index for symbol (e.g. column named SYMBOL / TICKER)
+        let symbolColIndex = -1;
+        const firstRow = rows[0] || [];
+        for (let col = 0; col < firstRow.length; col++) {
+          const val = String(firstRow[col] || '').trim().toUpperCase();
+          if (val === 'SYMBOL' || val === 'TICKER' || val === 'SCRIP' || val.includes('SYMBOL')) {
+            symbolColIndex = col;
+            break;
+          }
+        }
+
+        const foundSymbols: string[] = [];
+        
+        if (symbolColIndex !== -1) {
+          // Extract from the identified symbol column
+          for (let r = 1; r < rows.length; r++) {
+            const cellVal = String(rows[r]?.[symbolColIndex] || '').trim().toUpperCase();
+            const clean = cellVal.replace('NSE:', '').replace('-EQ', '').replace('.NS', '').replace('.BO', '').trim();
+            if (clean && clean.length >= 2 && clean.length <= 25 && /^[A-Z0-9&-]+$/.test(clean) && !headerWords.has(clean)) {
+              foundSymbols.push(clean);
+            }
+          }
+        } else {
+          // Auto-scan all columns and collect valid stock tickers
+          for (const row of rows) {
+            for (const cell of row) {
+              const cellVal = String(cell || '').trim().toUpperCase();
+              const clean = cellVal.replace('NSE:', '').replace('-EQ', '').replace('.NS', '').replace('.BO', '').trim();
+              if (clean && clean.length >= 2 && clean.length <= 25 && /^[A-Z0-9&-]+$/.test(clean) && !headerWords.has(clean)) {
+                foundSymbols.push(clean);
+              }
+            }
+          }
+        }
+
+        const unique = Array.from(new Set(foundSymbols));
+        setExtractedSymbols(unique);
+        
+        if (unique.length > 0) {
+          showToast(`📊 Detected ${unique.length} stock symbols in ${file.name}`, 'info');
+        } else {
+          showToast('⚠️ No stock symbols found. Make sure your file has a "Symbol" column or ticker names.', 'warning');
+        }
+      } catch (err) {
+        console.error('Error reading Excel:', err);
+        showToast('❌ Error parsing Excel/CSV file. Please check file format.', 'error');
+      } finally {
+        setIsParsingExcel(false);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  // Real Action: Submit Bulk Imported Stocks
+  const handleBulkImport = async () => {
+    if (extractedSymbols.length === 0) {
+      showToast('⚠️ No stock symbols to import. Please select a valid Excel or CSV file.', 'warning');
+      return;
+    }
+
+    setIsSubmittingBulk(true);
+    showToast(`⏳ Importing ${extractedSymbols.length} stocks into your watchlist...`, 'info');
+
+    try {
+      const res = await fetch('http://localhost:8000/api/watchlist/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbols: extractedSymbols })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'success') {
+        showToast(`✅ Successfully imported ${data.count} stocks! 5-Year historical highs calculation initiated in background.`, 'success');
+        setShowAddModal(false);
+        setUploadedFile(null);
+        setExtractedSymbols([]);
+        fetchStats();
+        fetchStocks();
+      } else {
+        showToast(`❌ Bulk Import Failed: ${data.detail || data.message || 'Could not import stocks'}`, 'error');
+      }
+    } catch {
+      showToast('❌ Scanner Engine Offline: Could not reach the scanner service.', 'error');
+    } finally {
+      setIsSubmittingBulk(false);
     }
   };
 
@@ -921,58 +1055,175 @@ export default function App() {
       {/* ======================================================== */}
       {showAddModal && (
         <div className="modal-overlay" onClick={() => setShowAddModal(false)}>
-          <div className="modal-card" onClick={e => e.stopPropagation()}>
+          <div className="modal-card" onClick={e => e.stopPropagation()} style={{ maxWidth: addModalTab === 'excel' ? '540px' : '480px' }}>
             <div className="modal-header">
               <div className="modal-title">
-                <Plus size={20} />
-                <span>Track New Stock</span>
+                {addModalTab === 'single' ? <Plus size={20} /> : <FileSpreadsheet size={20} />}
+                <span>Add Stocks to Watchlist</span>
               </div>
               <button className="modal-close-btn" onClick={() => setShowAddModal(false)}>
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleAddStock}>
-              <div className="modal-body">
-                <div className="modal-field">
-                  <label className="modal-label">NSE Stock Symbol *</label>
-                  <input 
-                    type="text" 
-                    className="modal-input" 
-                    placeholder="e.g. TATAMOTORS, RELIANCE, INFY" 
-                    value={newSymbolInput}
-                    onChange={e => setNewSymbolInput(e.target.value)}
-                    autoFocus
-                    required
-                  />
-                  <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                    Enter any valid NSE equity symbol. It will be added to your live breakout monitoring list.
-                  </span>
+            {/* Modal Tabs */}
+            <div className="modal-tabs">
+              <button 
+                type="button"
+                className={`modal-tab-btn ${addModalTab === 'single' ? 'active' : ''}`}
+                onClick={() => setAddModalTab('single')}
+              >
+                <Plus size={15} />
+                <span>Single Stock</span>
+              </button>
+              <button 
+                type="button"
+                className={`modal-tab-btn ${addModalTab === 'excel' ? 'active' : ''}`}
+                onClick={() => setAddModalTab('excel')}
+              >
+                <FileSpreadsheet size={15} />
+                <span>Bulk Excel / CSV</span>
+              </button>
+            </div>
+
+            {addModalTab === 'single' ? (
+              <form onSubmit={handleAddStock}>
+                <div className="modal-body">
+                  <div className="modal-field">
+                    <label className="modal-label">NSE Stock Symbol *</label>
+                    <input 
+                      type="text" 
+                      className="modal-input" 
+                      placeholder="e.g. TATAMOTORS, RELIANCE, INFY" 
+                      value={newSymbolInput}
+                      onChange={e => setNewSymbolInput(e.target.value)}
+                      autoFocus
+                      required
+                    />
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                      Enter any valid NSE equity symbol. It will be added to your live breakout monitoring list.
+                    </span>
+                  </div>
+
+                  <div style={{ background: 'var(--bg-subtle)', borderRadius: '14px', padding: '14px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    💡 <b>Automatic Resistance Calculation:</b> Once added, our scanner automatically fetches the last 5 years of daily trading history to calculate the stock's 5-year high resistance level.
+                  </div>
                 </div>
 
-                <div style={{ background: 'var(--bg-subtle)', borderRadius: '14px', padding: '14px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  💡 <b>Automatic Resistance Calculation:</b> Once added, our scanner automatically fetches the last 5 years of daily trading history to calculate the stock's 5-year high resistance level.
+                <div className="modal-footer">
+                  <button 
+                    type="button" 
+                    className="btn-secondary" 
+                    onClick={() => setShowAddModal(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    type="submit" 
+                    className="btn-primary-modal"
+                    disabled={isSubmittingAdd}
+                  >
+                    <Plus size={16} />
+                    <span>{isSubmittingAdd ? 'Analyzing...' : 'Track Stock'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div>
+                <div className="modal-body">
+                  <div className="excel-dropzone">
+                    <input 
+                      type="file" 
+                      accept=".xlsx, .xls, .csv" 
+                      onChange={handleExcelFileChange}
+                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ width: '48px', height: '48px', borderRadius: '12px', background: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#11142D', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
+                        <UploadCloud size={24} />
+                      </div>
+                      <div style={{ fontWeight: 700, fontSize: '14.5px', color: 'var(--text-primary)' }}>
+                        {uploadedFile ? uploadedFile.name : 'Choose Excel / CSV File'}
+                      </div>
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                        Click to browse or drag &amp; drop .xlsx, .xls, or .csv file
+                      </div>
+                    </div>
+                  </div>
+
+                  {isParsingExcel && (
+                    <div style={{ textAlign: 'center', padding: '12px', color: 'var(--text-secondary)', fontSize: '13px' }}>
+                      ⏳ Analyzing spreadsheet columns...
+                    </div>
+                  )}
+
+                  {uploadedFile && !isParsingExcel && extractedSymbols.length > 0 && (
+                    <div>
+                      <div className="excel-preview-badge" style={{ marginBottom: '10px' }}>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Check size={16} />
+                          <b>{extractedSymbols.length} Stock Symbols Detected</b>
+                        </span>
+                        <span style={{ fontSize: '11px', color: '#047857' }}>
+                          {(uploadedFile.size / 1024).toFixed(1)} KB
+                        </span>
+                      </div>
+
+                      <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '6px', fontWeight: 600 }}>
+                        Preview of stocks to be imported:
+                      </div>
+
+                      <div className="symbol-preview-chips">
+                        {extractedSymbols.slice(0, 20).map(sym => (
+                          <span key={sym} className="symbol-preview-chip">
+                            {sym}
+                          </span>
+                        ))}
+                        {extractedSymbols.length > 20 && (
+                          <span className="symbol-preview-chip" style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
+                            +{extractedSymbols.length - 20} more
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {uploadedFile && !isParsingExcel && extractedSymbols.length === 0 && (
+                    <div style={{ background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '12px', padding: '12px', color: '#991B1B', fontSize: '12.5px' }}>
+                      ⚠️ No valid stock symbols could be found. Please ensure the file contains a column with equity tickers (e.g. RELIANCE, TCS, INFY).
+                    </div>
+                  )}
+
+                  <div style={{ background: 'var(--bg-subtle)', borderRadius: '14px', padding: '12px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    💡 <b>Tip:</b> You can upload official Nifty indices, TradingView watchlists, or Screener.in export sheets directly. 5-year historical highs will be calculated in the background for all imported stocks.
+                  </div>
+                </div>
+
+                <div className="modal-footer">
+                  <button 
+                    type="button" 
+                    className="btn-secondary" 
+                    onClick={() => setShowAddModal(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    type="button" 
+                    className="btn-primary-modal"
+                    disabled={isSubmittingBulk || extractedSymbols.length === 0}
+                    onClick={handleBulkImport}
+                  >
+                    <FileSpreadsheet size={16} />
+                    <span>
+                      {isSubmittingBulk 
+                        ? 'Importing...' 
+                        : extractedSymbols.length > 0 
+                          ? `Import ${extractedSymbols.length} Stocks` 
+                          : 'Import Stocks'}
+                    </span>
+                  </button>
                 </div>
               </div>
-
-              <div className="modal-footer">
-                <button 
-                  type="button" 
-                  className="btn-secondary" 
-                  onClick={() => setShowAddModal(false)}
-                >
-                  Cancel
-                </button>
-                <button 
-                  type="submit" 
-                  className="btn-primary-modal"
-                  disabled={isSubmittingAdd}
-                >
-                  <Plus size={16} />
-                  <span>{isSubmittingAdd ? 'Analyzing...' : 'Track Stock'}</span>
-                </button>
-              </div>
-            </form>
+            )}
           </div>
         </div>
       )}

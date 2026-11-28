@@ -17,6 +17,9 @@ scheduler = BackgroundScheduler()
 class WatchlistRequest(BaseModel):
     symbol: str
 
+class BulkWatchlistRequest(BaseModel):
+    symbols: list[str]
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Initialize SQLite database and tables
@@ -117,6 +120,23 @@ def _calc_stock_high_bg(symbol: str):
     except Exception as e:
         print(f"[{symbol}] Background 5-Year High calculation error: {e}")
 
+def _calc_stocks_high_bg(symbols: list[str]):
+    """Background task to fetch and save 5-year highs for bulk added stocks."""
+    import time
+    try:
+        fyers = get_fyers_model_dynamic()
+        for symbol in symbols:
+            try:
+                high = get_5_year_high(fyers, symbol)
+                if high and high > 0:
+                    repository.save_historical_high(symbol, high)
+                    print(f"[{symbol}] Bulk cached 5-Year High: {high}")
+                time.sleep(0.1) # Gentle spacing to avoid hitting broker rate limits
+            except Exception as e:
+                print(f"[{symbol}] Bulk calculation error: {e}")
+    except Exception as e:
+        print(f"Bulk 5-Year High calculation task error: {e}")
+
 @app.get("/api/stocks")
 def get_all_stocks():
     """Returns all tracked stocks along with their 5-year highs."""
@@ -147,6 +167,35 @@ def add_watchlist(request: WatchlistRequest, background_tasks: BackgroundTasks):
             "message": f"Added {formatted_sym} to watchlist. 5-Year historical high calculation initiated in background!"
         }
     raise HTTPException(status_code=500, detail="Failed to add symbol to database")
+
+@app.post("/api/watchlist/bulk")
+def add_watchlist_bulk(request: BulkWatchlistRequest, background_tasks: BackgroundTasks):
+    """Add multiple symbols to the database watchlist in bulk and queue 5Y high calculations."""
+    formatted_symbols = []
+    for raw in request.symbols:
+        raw_sym = str(raw).strip().upper()
+        if not raw_sym or len(raw_sym) < 2:
+            continue
+        # Clean common exchange prefixes / suffixes
+        cleaned = raw_sym.replace("NSE:", "").replace("-EQ", "").replace(".NS", "").replace(".BO", "").strip()
+        if not cleaned:
+            continue
+        formatted_symbols.append(f"NSE:{cleaned}-EQ")
+    
+    # Deduplicate while preserving order
+    unique_symbols = list(dict.fromkeys(formatted_symbols))
+    if not unique_symbols:
+        raise HTTPException(status_code=400, detail="No valid stock symbols found in input")
+        
+    count = repository.add_symbols_to_watchlist_bulk(unique_symbols)
+    if count > 0:
+        background_tasks.add_task(_calc_stocks_high_bg, unique_symbols)
+        return {
+            "status": "success",
+            "count": count,
+            "message": f"Successfully imported {count} stocks into watchlist! 5-Year historical high calculation initiated in background."
+        }
+    raise HTTPException(status_code=500, detail="Failed to add bulk symbols to database")
 
 @app.delete("/api/watchlist/{symbol:path}")
 def remove_watchlist_stock(symbol: str):

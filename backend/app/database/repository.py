@@ -81,6 +81,26 @@ def add_symbol_to_watchlist(symbol: str) -> bool:
         print(f"DB Error adding symbol: {e}")
         return False
 
+def add_symbols_to_watchlist_bulk(symbols: List[str]) -> int:
+    """Adds multiple symbols to the watchlist without deactivating existing ones."""
+    if not symbols:
+        return 0
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.cursor()
+        data = [(sym,) for sym in symbols]
+        cursor.executemany("""
+            INSERT INTO watchlist (symbol, is_active, previous_ltp) 
+            VALUES (?, 1, 0.0) 
+            ON CONFLICT(symbol) DO UPDATE SET is_active=1
+        """, data)
+        conn.commit()
+        conn.close()
+        return len(symbols)
+    except Exception as e:
+        print(f"DB Error bulk adding symbols: {e}")
+        return 0
+
 def bulk_add_symbols(symbols: List[str]) -> bool:
     try:
         conn = sqlite3.connect(DB_PATH)
