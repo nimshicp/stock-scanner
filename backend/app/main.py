@@ -1,3 +1,4 @@
+from urllib.parse import quote_plus
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
 from fastapi.responses import RedirectResponse
@@ -60,24 +61,21 @@ def login_to_fyers():
 
 @app.get("/callback")
 def fyers_callback(request: Request):
-    """Callback route for FYERS authentication."""
+    """Callback route for FYERS authentication. Exchanges token and redirects back to Frontend Dashboard."""
     auth_code = request.query_params.get("auth_code")
     
     if not auth_code:
         error_msg = request.query_params.get("message", "Unknown error during authentication")
-        raise HTTPException(status_code=400, detail=f"Missing auth_code in callback: {error_msg}")
+        return RedirectResponse(f"http://localhost:5173/?auth=error&msg={quote_plus(error_msg)}")
     
     try:
         # Exchanges auth code and securely stores access + refresh tokens in SQLite
         generate_access_token(auth_code)
         
-        return {
-            "status": "success", 
-            "message": "Successfully authenticated with FYERS! Tokens securely stored.",
-            "next_step": "Go to http://localhost:8000/api/auth/profile to test your connection."
-        }
+        # Smoothly redirect the trader right back to the React Dashboard with success flag
+        return RedirectResponse("http://localhost:5173/?auth=success")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Authentication failed: {str(e)}")
+        return RedirectResponse(f"http://localhost:5173/?auth=error&msg={quote_plus(str(e))}")
 
 @app.get("/api/auth/profile")
 def get_profile():

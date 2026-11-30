@@ -154,6 +154,19 @@ export default function App() {
 
   // Initial load
   useEffect(() => {
+    // Check if redirected from FYERS login
+    const params = new URLSearchParams(window.location.search);
+    const authStatus = params.get('auth');
+    if (authStatus === 'success') {
+      showToast('✅ FYERS Account Connected Successfully! Live market quotes are now active.', 'success');
+      // Clean query params from address bar without reloading
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if (authStatus === 'error') {
+      const errorMsg = params.get('msg') || 'Failed to authenticate with FYERS';
+      showToast(`❌ FYERS Login Failed: ${errorMsg}`, 'error');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
     const loadAll = async () => {
       await Promise.all([fetchStats(), fetchStocks(), fetchAlerts()]);
     };
@@ -543,8 +556,6 @@ export default function App() {
             {/* FYERS Login Pill */}
             <a 
               href="http://localhost:8000/api/auth/login" 
-              target="_blank" 
-              rel="noreferrer"
               className="user-profile-pill"
               title="Connect your FYERS trading account"
               style={{ textDecoration: 'none' }}
@@ -683,8 +694,6 @@ export default function App() {
 
                     <a 
                       href="http://localhost:8000/api/auth/login" 
-                      target="_blank" 
-                      rel="noreferrer"
                       className="action-btn"
                       title="Connect or re-authenticate your FYERS trading account"
                       style={{ textDecoration: 'none' }}
